@@ -1,0 +1,15 @@
+import { Router } from 'express'
+import bcrypt from 'bcryptjs'
+import { Course, User } from '../models/models.js'
+import { setAuthCookie } from '../utils/token.js'
+import { requireAuth } from '../middleware/auth.js'
+
+const router = Router()
+const publicUser = user => ({ id: user._id, name: user.name, college: user.college, courseName: user.courseName, email: user.email })
+async function ensureCourse(user) { if (!(await Course.exists({ userId: user._id }))) await Course.create({ userId: user._id, name: user.courseName || 'My course' }) }
+router.post('/signup', async (req, res, next) => { try { const { name, college, courseName, email, password, confirmPassword } = req.body; if (!name || !college || !courseName || !email || !password || password !== confirmPassword) return res.status(400).json({ message: 'Please complete every field and make sure passwords match.' }); if (password.length < 8) return res.status(400).json({ message: 'Password must be at least 8 characters.' }); if (await User.exists({ email: email.toLowerCase() })) return res.status(409).json({ message: 'An account with that email already exists.' }); const user = await User.create({ name, college, courseName, email: email.toLowerCase(), password: await bcrypt.hash(password, 12) }); await Course.create({ userId: user._id, name: courseName.trim() }); setAuthCookie(res, user); res.status(201).json({ user: publicUser(user) }) } catch (error) { next(error) } })
+router.post('/login', async (req, res, next) => { try { const user = await User.findOne({ email: req.body.email?.toLowerCase() }); if (!user || !(await bcrypt.compare(req.body.password || '', user.password))) return res.status(401).json({ message: 'Email or password is incorrect.' }); await ensureCourse(user); setAuthCookie(res, user); res.json({ user: publicUser(user) }) } catch (error) { next(error) } })
+router.post('/logout', (_, res) => { res.clearCookie('coursepilot_token'); res.json({ ok: true }) })
+router.put('/me', requireAuth, async (req, res, next) => { try { const name = req.body.name?.trim(); const college = req.body.college?.trim(); const courseName = req.body.courseName?.trim(); const email = req.body.email?.trim().toLowerCase(); if (!name || !college || !courseName || !email) return res.status(400).json({ message: 'Name, college, course, and email are required.' }); const duplicate = await User.exists({ email, _id: { $ne: req.user.id } }); if (duplicate) return res.status(409).json({ message: 'That email is already in use.' }); const user = await User.findByIdAndUpdate(req.user.id, { name, college, courseName, email }, { new: true, runValidators: true }).select('-password'); await Course.findOneAndUpdate({ userId: user._id }, { name: courseName }, { upsert: true }); res.json({ user: publicUser(user) }) } catch (error) { next(error) } })
+router.get('/me', requireAuth, async (req, res, next) => { try { const user = await User.findById(req.user.id).select('-password'); await ensureCourse(user); res.json({ user: publicUser(user) }) } catch (error) { next(error) } })
+export default router
